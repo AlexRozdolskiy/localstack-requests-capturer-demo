@@ -1,11 +1,5 @@
-FROM ubuntu
+FROM amazon/aws-cli:latest
 
-WORKDIR /app
+COPY demo-app/local.sh /local.sh
 
-RUN apt update -y
-RUN apt install pip -y
-RUN pip install awscli
-
-COPY demo-app/local.sh ./
-
-CMD [ "/app/local.sh" ]
+ENTRYPOINT ["/bin/bash", "/local.sh"]

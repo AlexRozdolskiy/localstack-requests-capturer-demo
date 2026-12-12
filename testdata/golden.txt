@@ -1,0 +1,47 @@
+====== Draft policy ===============
+Draft IAM policy from observed LocalStack API calls. Resource is "*" for every action because these logs do not include resource ARNs. Action names are API operations, with a few known overrides (s3.ListBuckets -> s3:ListAllMyBuckets). Unmapped names may not be valid IAM actions. Attempted calls are included, including non-200 responses. This is not a least-privilege policy and is not safe to apply in production as-is.
+
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "ObservedApiCalls",
+            "Effect": "Allow",
+            "Action": [
+                "s3:ListAllMyBuckets",
+                "sqs:ListQueues",
+                "kinesis:ListStreams",
+                "lambda:ListFunctions"
+            ],
+            "Resource": "*"
+        }
+    ]
+}
+====== ============== =======
+
+====== Terraform snippet =======
+resource "aws_iam_policy" "observed_api_calls" {
+  name        = "observed-api-calls"
+  path        = "/"
+  description = "Draft IAM policy from observed LocalStack API calls. Resource is \"*\" for every action because these logs do not include resource ARNs. Action names are API operations, with a few known overrides (s3.ListBuckets -> s3:ListAllMyBuckets). Unmapped names may not be valid IAM actions. Attempted calls are included, including non-200 responses. This is not a least-privilege policy and is not safe to apply in production as-is."
+  policy      = jsonencode(jsondecode(<<'EOT'
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "ObservedApiCalls",
+            "Effect": "Allow",
+            "Action": [
+                "s3:ListAllMyBuckets",
+                "sqs:ListQueues",
+                "kinesis:ListStreams",
+                "lambda:ListFunctions"
+            ],
+            "Resource": "*"
+        }
+    ]
+}
+EOT
+))
+}
+====== ============== =======
