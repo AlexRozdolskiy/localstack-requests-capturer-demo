@@ -1,179 +1,133 @@
 package main
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
+	"flag"
 	"fmt"
 	"log"
 	"os"
-	"regexp"
-	"strings"
+	"path/filepath"
 	"time"
 
-	"github.com/hashicorp/hcl2/gohcl"
-	"github.com/hashicorp/hcl2/hclwrite"
-	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
-	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-type AwsIAMPolicyResource struct {
-	Name   string `hcl:"name"`
-	Path   string `hcl:"path"`
-	Desc   string `hcl:"description"`
-	Policy string `hcl:"policy"`
-}
-
-type IAMpolicy struct {
-	Statement IAMStatement
-	Version   string
-}
-
-type IAMStatement struct {
-	Action   []string
-	Effect   string
-	Resource string
-	Sid      string
-}
-
-var m = make(map[string]bool)
-var a = []string{}
+const (
+	podNamespace = "default"
+	podSelector  = "app.kubernetes.io/name=localstack"
+	podContainer = "localstack"
+	followIdle   = 5 * time.Second
+	followMax    = 90 * time.Second
+)
 
 type ClientSet struct {
 	Client *kubernetes.Clientset
 }
 
-func NewConfig() *rest.Config {
-	_, err := os.Stat(os.Getenv("HOME") + "/.kube/config")
-	if err == nil {
-		log.Print("Config File is found \n")
-		path := os.Getenv("HOME") + "/.kube/config"
-		config, _ := clientcmd.BuildConfigFromFlags("", path)
-		return config
-	} else {
-		log.Print("Config File is not found \n")
-		config, err := rest.InClusterConfig()
-		if err != nil {
-			log.Fatal(err, "failed to get InClusterConfig")
-		}
-		return config
+func NewConfig() (*rest.Config, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("home directory: %w", err)
 	}
+	kubeconfig := filepath.Join(home, ".kube", "config")
+	if _, err := os.Stat(kubeconfig); err == nil {
+		log.Printf("kubeconfig found at %s", kubeconfig)
+		return clientcmd.BuildConfigFromFlags("", kubeconfig)
+	}
+	log.Print("kubeconfig not found, using in-cluster config")
+	return rest.InClusterConfig()
 }
 
 func NewK8sClientSet() (*ClientSet, error) {
-	var err error
-	config := NewConfig()
-	k := &ClientSet{}
-	k.Client, err = kubernetes.NewForConfig(config)
+	config, err := NewConfig()
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to get k8s k8sClientset")
+		return nil, fmt.Errorf("load kubernetes config: %w", err)
 	}
-	return k, nil
+	client, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("create kubernetes client: %w", err)
+	}
+	return &ClientSet{Client: client}, nil
 }
 
 func main() {
-	// k8s, err := newK8s()
+	logsPath := flag.String("logs", "", "LocalStack log file to read, or - for stdin. Default tails the LocalStack pod in the default namespace.")
+	flag.Parse()
+
+	var (
+		calls []ObservedCall
+		err   error
+	)
+	if *logsPath != "" {
+		calls, err = callsFromLogs(*logsPath)
+	} else {
+		calls, err = callsFromCluster()
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Print(Render(calls))
+	if *logsPath == "" {
+		// The Deployment restarts a container that exits. Hold the process so
+		// kubectl logs keeps the draft from this run.
+		log.Print("draft printed; leaving the process running so the container logs stay available")
+		select {}
+	}
+}
+
+func callsFromLogs(path string) ([]ObservedCall, error) {
+	if path == "-" {
+		return ParseLines(os.Stdin)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return ParseLines(f)
+}
+
+func callsFromCluster() ([]ObservedCall, error) {
 	k8s, err := NewK8sClientSet()
 	if err != nil {
-		fmt.Println("Can't create ClientSet", err)
-		return
+		return nil, err
 	}
 
-	pods, err := k8s.Client.CoreV1().Pods("default").List(context.TODO(),
-		v1.ListOptions{LabelSelector: "app.kubernetes.io/name=localstack"})
+	listCtx, listCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	pods, err := k8s.Client.CoreV1().Pods(podNamespace).List(listCtx, metav1.ListOptions{
+		LabelSelector: podSelector,
+	})
+	listCancel()
+	if err != nil {
+		return nil, fmt.Errorf("list localstack pods: %w", err)
+	}
+	if len(pods.Items) == 0 {
+		return nil, fmt.Errorf("no pods with label %s in namespace %s", podSelector, podNamespace)
+	}
 
 	podName := pods.Items[0].Name
+	if len(pods.Items) > 1 {
+		log.Printf("found %d localstack pods; using %s", len(pods.Items), podName)
+	} else {
+		log.Printf("localstack pod name is %s", podName)
+	}
 
-	log.Printf("Localstack podName is : ", string(podName))
-
-	podLogs, err := k8s.Client.CoreV1().Pods("default").GetLogs(podName, &corev1.PodLogOptions{}).Stream(context.TODO())
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	defer streamCancel()
+	stream, err := k8s.Client.CoreV1().Pods(podNamespace).GetLogs(podName, &corev1.PodLogOptions{
+		Container: podContainer,
+		Follow:    true,
+	}).Stream(streamCtx)
 	if err != nil {
-		log.Fatalf("error in opening stream", err)
+		return nil, fmt.Errorf("open localstack logs: %w", err)
 	}
-	defer podLogs.Close()
+	defer stream.Close()
 
-	re := regexp.MustCompile(`(AWS)\s\S+`)
-
-	for i := 0; i < 10; i++ {
-		reader := bufio.NewScanner(podLogs)
-		for reader.Scan() {
-			line := reader.Text()
-			match, _ := regexp.MatchString("localstack.request.aws", line)
-			if err != nil {
-				log.Fatal(err)
-			} else if match {
-				request := strings.Replace(re.FindString(line), ".", ":", 1)
-				final := strings.Replace(request, "AWS ", "", 1)
-				add(final)
-			}
-
-		}
-		time.Sleep(1 * time.Millisecond)
-	}
-
-	iamString, _ := prettyStruct(NewIAMpolicy(a))
-
-	ins := AwsIAMPolicyResource{
-		Name: "S3 IAM policy",
-		Path: "/",
-		Desc: "IAM policy generated on top of results provided by sniffer",
-		// Policy: PrintIAM(a),
-		Policy: iamString,
-	}
-	f := hclwrite.NewEmptyFile()
-	gohcl.EncodeIntoBody(&ins, f.Body())
-
-	fmt.Println("====== Policy ===============")
-	fmt.Println(iamString)
-	fmt.Println("====== ============== =======\n")
-	fmt.Println("====== Terraform plan =======")
-	fmt.Println("resource \"aws_iam_policy\" \"s3-policy\" {")
-	// fmt.Printf(ins.Desc)
-	fmt.Printf("%s", f.Bytes())
-	fmt.Printf("}\n")
-	fmt.Println("====== ============== =======")
-
-}
-
-func add(s string) {
-	if m[s] {
-		return // Already in the map
-	}
-	a = append(a, s)
-	m[s] = true
-}
-
-func NewIAMpolicy(actions []string) IAMpolicy {
-	return IAMpolicy{
-		Statement: IAMStatement{
-			Action:   actions,
-			Effect:   "Allow",
-			Resource: "*",
-			Sid:      "RANDOM",
-		},
-		Version: "",
-	}
-}
-
-func PrintIAM(actions []string) string {
-	iam := NewIAMpolicy(actions)
-
-	b, err := json.Marshal(iam)
-	if err != nil {
-		fmt.Println(err)
-		return "error"
-	}
-	return string(b)
-}
-
-func prettyStruct(data interface{}) (string, error) {
-	val, err := json.MarshalIndent(data, "", "    ")
-	if err != nil {
-		return "", err
-	}
-	return string(val), nil
+	calls := collectFollow(streamCtx, stream, followIdle, followMax)
+	streamCancel()
+	return calls, nil
 }

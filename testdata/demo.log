@@ -1,0 +1,4 @@
+2022-07-12T10:12:11.295  INFO --- [   asgi_gw_0] localstack.request.aws     : AWS s3.ListBuckets => 200
+2022-07-12T10:12:12.100  INFO --- [   asgi_gw_0] localstack.request.aws     : AWS sqs.ListQueues => 200
+2022-07-12T10:12:13.100  INFO --- [   asgi_gw_0] localstack.request.aws     : AWS kinesis.ListStreams => 200
+2022-07-12T10:12:14.100  INFO --- [   asgi_gw_0] localstack.request.aws     : AWS lambda.ListFunctions => 200

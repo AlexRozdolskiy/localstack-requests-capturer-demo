@@ -1,12 +1,15 @@
+test:
+	go test ./...
+
 bootstrap:
 	kind version || brew install kind
-	kind get clusters |grep kind || ./deploy/kind-registry.sh
+	kind get clusters | grep kind || ./deploy/kind-registry.sh
 	helm version || brew install helm
 	./deploy/install-localstack.sh
 	make build-demo-image
 	make build-capturer-image
 	./deploy/deploy.sh
-	kubectl logs -f -l app=s3test -c capturer
+	kubectl logs -f -l app=demo -c capturer
 
 build-capturer-image:
 	docker build . -f build/capturer.Dockerfile -t capturer

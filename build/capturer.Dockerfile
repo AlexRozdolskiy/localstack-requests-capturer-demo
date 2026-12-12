@@ -1,16 +1,14 @@
-FROM golang:1.19-alpine as builder
+FROM golang:1.24-alpine AS builder
 
-WORKDIR /app
+WORKDIR /src
 
-COPY go.mod ./
-COPY go.sum ./
+COPY go.mod go.sum ./
 RUN go mod download
 
 COPY *.go ./
-RUN go build -o ./capturer
+RUN CGO_ENABLED=0 go build -o /capturer .
 
-# Build runtime
-FROM alpine:3.8 as runtime
+FROM alpine:3.21
 
-COPY --from=builder /app/capturer /capturer
-CMD ["/capturer"]
+COPY --from=builder /capturer /capturer
+ENTRYPOINT ["/capturer"]

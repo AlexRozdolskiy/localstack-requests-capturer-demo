@@ -1,0 +1,10 @@
+# The chart default image is localstack/localstack-pro, which expects a license.
+# This demo only reads the community request log.
+image:
+  repository: localstack/localstack
+  tag: latest
+
+# The chart renders an empty externalTrafficPolicy on NodePort, which Kubernetes
+# rejects. Cluster is the usual default when the field is omitted.
+service:
+  externalTrafficPolicy: Cluster

@@ -1,5 +1,6 @@
 #!/bin/bash
+set -euo pipefail
 
-brew install helm
-helm repo add localstack-repo https://helm.localstack.cloud
-helm list |grep localstack | helm upgrade --install localstack localstack-repo/localstack
+helm repo add localstack https://localstack.github.io/helm-charts --force-update
+helm repo update localstack
+helm upgrade --install localstack localstack/localstack --values deploy/localstack-values.yaml
